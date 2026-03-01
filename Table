@@ -1,0 +1,205 @@
+1) Database table (users)
+
+In phpMyAdmin → SQL, run:
+
+CREATE TABLE users (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  full_name VARCHAR(120) NOT NULL,
+  email VARCHAR(120) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  role ENUM('ADMIN','STAFF') NOT NULL DEFAULT 'STAFF',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+
+2) config/db.php (DB connection)
+
+<?php
+$host = "localhost";
+$db   = "cinco_marias";
+$user = "root";
+$pass = "";
+$dsn  = "mysql:host=$host;dbname=$db;charset=utf8mb4";
+
+$pdo = new PDO($dsn, $user, $pass, [
+  PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+  PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
+]);
+
+
+3) includes/auth.php (session + RBAC guard)
+
+<?php
+if (session_status() === PHP_SESSION_NONE) session_start();
+
+/** Require login */
+function require_login(): void {
+  if (!isset($_SESSION['user'])) {
+    header("Location: /cinco-marias/public/login.php");
+    exit;
+  }
+}
+
+/** Require exact role (e.g., ADMIN only) */
+function require_role(string $role): void {
+  require_login();
+  if (($_SESSION['user']['role'] ?? '') !== $role) {
+    http_response_code(403);
+    echo "403 Forbidden: You do not have permission to access this page.";
+    exit;
+  }
+}
+
+/** Require any of roles (e.g., STAFF or ADMIN) */
+function require_any_role(array $roles): void {
+  require_login();
+  $userRole = $_SESSION['user']['role'] ?? '';
+  if (!in_array($userRole, $roles, true)) {
+    http_response_code(403);
+    echo "403 Forbidden: You do not have permission to access this page.";
+    exit;
+  }
+}      
+
+
+
+
+4) public/login.php (login + session)
+
+<?php
+session_start();
+require_once __DIR__ . '/../config/db.php';
+
+$error = "";
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+  $email = trim($_POST['email'] ?? '');
+  $pass  = $_POST['password'] ?? '';
+
+  $stmt = $pdo->prepare("SELECT * FROM users WHERE email=? AND is_active=1 LIMIT 1");
+  $stmt->execute([$email]);
+  $user = $stmt->fetch();
+
+  if ($user && password_verify($pass, $user['password_hash'])) {
+    $_SESSION['user'] = [
+      "id" => $user['id'],
+      "name" => $user['full_name'],
+      "role" => $user['role']
+    ];
+
+    // Redirect based on role
+    if ($user['role'] === 'ADMIN') {
+      header("Location: /cinco-marias/public/admin/dashboard.php");
+    } else {
+      header("Location: /cinco-marias/public/staff/dashboard.php");
+    }
+    exit;
+  } else {
+    $error = "Invalid email or password.";
+  }
+}
+?>
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Login</title></head>
+<body>
+  <h2>Login</h2>
+  <?php if ($error): ?><p style="color:red;"><?= htmlspecialchars($error) ?></p><?php endif; ?>
+
+  <form method="POST">
+    <label>Email</label><br>
+    <input type="email" name="email" required><br><br>
+
+    <label>Password</label><br>
+    <input type="password" name="password" required><br><br>
+
+    <button type="submit">Login</button>
+  </form>
+</body>
+</html>
+
+
+
+
+5) public/logout.php
+<?php
+session_start();
+session_destroy();
+header("Location: /cinco-marias/public/login.php");
+exit;
+
+
+
+
+6) Admin panel page (ADMIN only)
+
+Create: public/admin/dashboard.php
+
+<?php
+require_once __DIR__ . '/../../includes/auth.php';
+require_role('ADMIN');
+?>
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Admin Dashboard</title></head>
+<body>
+  <h1>Admin Dashboard</h1>
+  <p>Welcome, <?= htmlspecialchars($_SESSION['user']['name']) ?> (ADMIN)</p>
+
+  <ul>
+    <li>Manage Users</li>
+    <li>View Reports</li>
+    <li>System Settings</li>
+  </ul>
+
+  <a href="/cinco-marias/public/logout.php">Logout</a>
+</body>
+</html>
+
+
+
+7) Staff panel page (STAFF + ADMIN allowed)
+
+Create: public/staff/dashboard.php
+
+<?php
+require_once __DIR__ . '/../../includes/auth.php';
+require_any_role(['STAFF', 'ADMIN']);
+?>
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Staff Dashboard</title></head>
+<body>
+  <h1>Staff Dashboard</h1>
+  <p>Welcome, <?= htmlspecialchars($_SESSION['user']['name']) ?> (<?= htmlspecialchars($_SESSION['user']['role']) ?>)</p>
+
+  <ul>
+    <li>Manage Appointments</li>
+    <li>Manage Patients</li>
+    <li>Inventory (limited)</li>
+  </ul>
+
+  <a href="/cinco-marias/public/logout.php">Logout</a>
+</body>
+</html>
+
+
+
+
+8) (Optional) Create an admin user properly (PHP script)
+
+Create public/create_admin.php (run once, then delete):
+
+<?php
+require_once __DIR__ . '/../config/db.php';
+
+$fullName = "Admin User";
+$email = "admin@cincomarias.local";
+$password = "Admin@123";
+$hash = password_hash($password, PASSWORD_BCRYPT);
+
+$stmt = $pdo->prepare("INSERT INTO users (full_name,email,password_hash,role) VALUES (?,?,?, 'ADMIN')");
+$stmt->execute([$fullName, $email, $hash]);
+
+echo "Admin created. Email: $email Password: $password";
